@@ -6,7 +6,7 @@ module.exports = function (eleventyConfig) {
   // Add plugins
   eleventyConfig.addPlugin(sitemap, {
     sitemap: {
-      hostname: "https://www.landsharktours.com",
+      hostname: "https://landsharktours.com",
     },
   });
   eleventyConfig.addPlugin(eleventyPluginFilesMinifier);
