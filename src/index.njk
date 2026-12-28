@@ -7,6 +7,8 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
 {% extends "layouts/base.njk" %}
 
 {% block head %}
+  <link rel="preload" as="image" type="image/webp" href="{{ "/assets/images/slide-mobile.webp" | url }}" media="(max-width: 1023px)" fetchpriority="high">
+  <link rel="preload" as="image" type="image/webp" href="{{ "/assets/images/slide.webp" | url }}" media="(min-width: 1024px)" fetchpriority="high">
   <script src="https://reservationgenie.com/{{ client.rgPath }}/popup.js"></script>
 {% endblock %}
 
@@ -14,8 +16,8 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
 
   <!-- Hero -->
   <section class="relative text-white overflow-hidden flex items-center" style="max-height: 800px;">
-    <div class="absolute inset-0 bg-cover bg-center lg:hidden" style="background-image: url('{{ "/assets/images/slide-mobile.jpg" | url }}')"></div>
-    <div class="absolute inset-0 bg-cover bg-center hidden lg:block" style="background-image: url('{{ "/assets/images/slide.png" | url }}')"></div>
+    <div class="absolute inset-0 bg-cover bg-center lg:hidden" style="background-image: url('{{ "/assets/images/slide-mobile.webp" | url }}')"></div>
+    <div class="absolute inset-0 bg-cover bg-center hidden lg:block" style="background-image: url('{{ "/assets/images/slide.webp" | url }}')"></div>
 
     <div class="relative z-10 w-full max-w-screen-xl mx-auto px-4 lg:px-16 pt-32 lg:pt-20 pb-52 lg:pb-52">
       <div class="flex flex-col lg:flex-row items-center gap-12">
@@ -51,7 +53,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
         <!-- Public Tours (mobile: 1st, desktop: 2nd) -->
         <div class="leaf-card bg-coral lg:order-2">
           <div class="leaf-card-image">
-            <img src="{{ "/assets/images/gallery/g13.jpg" | url }}" alt="Public Tours" class="w-full h-full object-cover">
+            <img src="{{ "/assets/images/gallery/g13.webp" | url }}" loading="lazy" alt="Public Tours" class="w-full h-full object-cover">
           </div>
           <div class="leaf-card-body">
             <h3 class="font-heading text-2xl mb-3">Public Tours</h3>
@@ -63,7 +65,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
         <!-- Departures (mobile: 2nd, desktop: 3rd) -->
         <div class="leaf-card bg-blue-600 lg:order-3">
           <div class="leaf-card-image">
-            <img src="{{ "/assets/images/gallery/g1.jpg" | url }}" alt="Departures" class="w-full h-full object-cover">
+            <img src="{{ "/assets/images/gallery/g1.webp" | url }}" loading="lazy" alt="Departures" class="w-full h-full object-cover">
           </div>
           <div class="leaf-card-body">
             <h3 class="font-heading text-2xl mb-3">Departures</h3>
@@ -75,7 +77,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
         <!-- Private Charter (mobile: 3rd, desktop: 1st) -->
         <div class="leaf-card bg-teal-700 lg:order-1">
           <div class="leaf-card-image">
-            <img src="{{ "/assets/images/gallery/g3.jpg" | url }}" alt="Private Charter" class="w-full h-full object-cover">
+            <img src="{{ "/assets/images/gallery/g3.webp" | url }}" loading="lazy" alt="Private Charter" class="w-full h-full object-cover">
           </div>
           <div class="leaf-card-body">
             <h3 class="font-heading text-2xl mb-3">Private Charter</h3>
@@ -120,7 +122,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
         </div>
 
         <div class="rounded-2xl overflow-hidden w-full" style="aspect-ratio: 4/5; box-shadow: 0 25px 50px rgba(14, 38, 96, 0.3);">
-          <img src="{{ "/assets/images/hero.jpg" | url }}" alt="Land Shark Tours amphibious vehicle in Santa Barbara" class="w-full h-full object-cover">
+          <img src="{{ "/assets/images/hero-1400.webp" | url }}" srcset="{{ "/assets/images/hero-900.webp" | url }} 900w, {{ "/assets/images/hero-1400.webp" | url }} 1400w, {{ "/assets/images/hero-1992.webp" | url }} 1992w" sizes="(min-width: 1024px) 1290px, 225vw" width="1992" height="1116" loading="lazy" alt="Land Shark Tours amphibious vehicle in Santa Barbara" class="w-full h-full object-cover">
         </div>
 
       </div>
@@ -129,7 +131,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
 
   <!-- Reviews -->
   <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/swiper@11/swiper-bundle.min.css">
-  <section class="relative bg-cover bg-center bg-no-repeat" style="background-image: url('{{ "/assets/images/reviews.png" | url }}')">
+  <section class="relative bg-cover bg-center bg-no-repeat" style="background-image: url('{{ "/assets/images/reviews.webp" | url }}')">
     <div class="absolute inset-0 bg-navy-900/30"></div>
     <div class="relative max-w-screen-xl mx-auto px-4 lg:px-6 py-20">
       <h2 class="section-title text-center text-white mb-2 fade-up">What Our Passengers Say</h2>
@@ -168,7 +170,7 @@ keywords: Santa Barbara amphibious tours, Land Shark Tours, Santa Barbara whale 
   <!-- Contact -->
   <section id="contact" class="relative bg-blue-700 overflow-hidden py-20">
     <div class="absolute -right-24 top-1/2 -translate-y-1/2 opacity-10 pointer-events-none">
-      <img src="{{ "/assets/images/anchor.png" | url }}" alt="" class="w-[800px] max-w-none">
+      <img src="{{ "/assets/images/anchor-800.webp" | url }}" srcset="{{ "/assets/images/anchor-800.webp" | url }} 800w, {{ "/assets/images/anchor-1600.webp" | url }} 1600w" sizes="800px" width="1600" height="1727" loading="lazy" alt="" class="w-[800px] max-w-none">
     </div>
     <div class="relative z-10 max-w-screen-xl mx-auto px-4 lg:px-8">
       <div class="grid lg:grid-cols-2 gap-12 items-start">
