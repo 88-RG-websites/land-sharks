@@ -1584,6 +1584,9 @@ video {
   padding-top: 2rem;
   padding-bottom: 2rem;
 }
+.pb-10 {
+  padding-bottom: 2.5rem;
+}
 .pb-16 {
   padding-bottom: 4rem;
 }
@@ -1751,6 +1754,10 @@ video {
   --tw-text-opacity: 1;
   color: rgb(142 163 203 / var(--tw-text-opacity));
 }
+.text-navy-900 {
+  --tw-text-opacity: 1;
+  color: rgb(7 21 64 / var(--tw-text-opacity));
+}
 .text-teal {
   --tw-text-opacity: 1;
   color: rgb(10 181 183 / var(--tw-text-opacity));
@@ -1768,6 +1775,9 @@ video {
 }
 .text-white\/80 {
   color: rgb(255 255 255 / 0.8);
+}
+.underline {
+  text-decoration-line: underline;
 }
 .opacity-10 {
   opacity: 0.1;
@@ -1889,6 +1899,11 @@ video {
 .fade-in.is-visible {
   opacity: 1;
   transform: translateY(0);
+}
+
+.hover\:bg-blue-900:hover {
+  --tw-bg-opacity: 1;
+  background-color: rgb(30 58 138 / var(--tw-bg-opacity));
 }
 
 .hover\:bg-coral-600:hover {

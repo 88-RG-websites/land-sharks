@@ -1,0 +1,32 @@
+---
+permalink: /404.html
+title: We can't find that page
+badge: "404"
+description: That page isn't on the Land Shark Tours website. Find our public tours, private charters, FAQ, and gallery, or book a Santa Barbara amphibious tour.
+eleventyExcludeFromCollections: true
+---
+
+{% extends "layouts/base.njk" %}
+
+{% block head %}<meta name="robots" content="noindex, follow">{% endblock %}
+
+{% block content %}
+
+  {% include "components/page-hero.njk" %}
+
+  <section class="py-12 lg:py-16 bg-teal-50 -mt-2">
+    <div class="max-w-screen-xl mx-auto px-4 lg:px-6 pb-10 text-center">
+      <p class="max-w-2xl mx-auto mb-8 text-lg text-navy-900">It may have moved, or the address may have a typo. Here is where most people are headed:</p>
+      <div class="flex flex-col sm:flex-row flex-wrap justify-center gap-4">
+        <a href="{{ "/" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">Home</a>
+        <a href="{{ "/public_tours.html" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">Public Tours</a>
+        <a href="{{ "/private_charters.html" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">Private Charters</a>
+        <a href="{{ "/vessels.html" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">Vessels</a>
+        <a href="{{ "/gallery.html" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">Gallery</a>
+        <a href="{{ "/faq.html" | url }}" class="px-6 py-3 bg-navy-900 text-white font-bold text-sm uppercase tracking-wide shadow transition-colors hover:bg-blue-900" style="border-radius: 9999px;">FAQ</a>
+      </div>
+      <p class="mt-8 text-navy-900">Or call us at <a href="tel:{{ client.phone }}" class="font-bold underline">{{ client.phone }}</a></p>
+    </div>
+  </section>
+
+{% endblock %}
