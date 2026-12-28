@@ -18,7 +18,7 @@ PREVIEW_DEST="rg@104.237.128.61:/var/www/preview.88restaurants.com/_site/${SITE_
 
 # Pages the deployed site must keep serving (the guard before the --delete rsync
 # below). The legacy redirect stubs are added from their data file.
-REQUIRED_PAGES="index.html public_tours.html private_charters.html vessels.html gallery.html faq.html employment/index.html robots.txt sitemap.xml assets/css/styles.css"
+REQUIRED_PAGES="index.html 404.html public_tours.html private_charters.html vessels.html gallery.html faq.html employment/index.html robots.txt sitemap.xml assets/css/styles.css"
 
 # ---------------------------------------------------------------------------
 # Usage:
