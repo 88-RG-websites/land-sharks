@@ -20,12 +20,21 @@ PREVIEW_DEST="rg@104.237.128.61:/var/www/preview.88restaurants.com/_site/${SITE_
 # below). The legacy redirect stubs are added from their data file.
 REQUIRED_PAGES="index.html 404.html public_tours.html private_charters.html vessels.html gallery.html faq.html employment/index.html robots.txt sitemap.xml assets/css/styles.css"
 
+# The folder the build writes, checked and uploaded. Set here, so a BUILD_DIR left in
+# the shell can never have the gate check one folder while another is uploaded.
+BUILD_DIR="dist"
+# A file of known legacy site-check ERROR lines (see scripts/predeploy.sh). Empty: every ERROR counts.
+SITE_CHECK_BASELINE=""
+
 # ---------------------------------------------------------------------------
 # Usage:
 #   ./deploy.sh                    prompts for a target
 #   ./deploy.sh preview            non-interactive (what automation uses)
 #   ./deploy.sh production         needs a terminal and the typed domain
 #   ./deploy.sh production --confirm <domain> --note "<request>" [--dry-run]
+#   ./deploy.sh preview --skip-visual-check     opt out of the layout gate for this run
+#   ./deploy.sh preview --skip-scan             opt out of the scanner gate for this run
+#   ./deploy.sh preview --skip-parity           no comparison with the live site after the upload
 #   ./deploy.sh rollback [--confirm <domain> --note "<request>"]
 #
 # --note is required with --confirm: it records the owner's chat request in
@@ -45,9 +54,23 @@ REQUIRED_PAGES="index.html 404.html public_tours.html private_charters.html vess
 #      commit records it on the server (~/deploy-state/preview/<slug>).
 # --dry-run runs every guard and the build, then a read-only `rsync -n`.
 #
+# The checks on the build live in scripts/predeploy.sh, which is the same file in
+# every site: site-check, the layout gate (visual-check.mjs: 375, 768 and 1280 px,
+# sideways scroll, broken assets, images that did not load, reveals that never
+# show), the scanner gate (scan-check.mjs, preview only) and, after a preview
+# upload, the comparison with the live site. The table at its top says which of
+# them refuse and which only report. Site settings stay in this file, never there.
+# --skip-visual-check, --skip-scan and --skip-parity opt out for one run, and the
+# ledger records it.
+#
+# After the rsync every local asset the live home page references must answer 200:
+# on production a failure leaves the deploy live, so it is recorded as deployed
+# with a WARNING (and exit 1), never "refused".
+#
 # Every production deploy (either door) first copies the live _site to
 # ~/site-backups/<domain>/prev on the server, and `./deploy.sh rollback` swaps
-# it back (a second rollback swaps again). Every run appends a line to the
+# it back (a second rollback swaps again). Run again after a cut-short deploy, or with
+# the same commit within the hour, it keeps the backup it has. Every run appends a line to the
 # deploy ledger: DEPLOY_LEDGER, default ~/.claude/plans/deploy-ledger.tsv,
 # skipped with a notice when that folder does not exist.
 # ---------------------------------------------------------------------------
@@ -56,11 +79,24 @@ MODE="${1:-}"
 CONFIRM=""
 CONFIRM_SET=""
 DRY_RUN=""
+SKIP_VISUAL=""
+SKIP_SCAN=""
+SKIP_PARITY=""
 NOTE=""
+# Never from the shell: SHIP is written to the server as the commit on preview or live,
+# and PATH_PREFIX would prefix every URL of a production build.
+SHIP=""
+unset PATH_PREFIX
+# `git replace` swaps a file or a whole commit on this machine only, and git status stays clean:
+# every git call below reads what was really committed.
+export GIT_NO_REPLACE_OBJECTS=1
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --confirm) CONFIRM="${2:-}"; CONFIRM_SET=1; shift; [[ $# -gt 0 ]] && shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --skip-visual-check) SKIP_VISUAL=1; shift ;;
+    --skip-scan) SKIP_SCAN=1; shift ;;
+    --skip-parity) SKIP_PARITY=1; shift ;;
     --note) NOTE="${2:-}"; shift; [[ $# -gt 0 ]] && shift ;;
     *) echo "Unknown argument: $1"; MODE="usage"; break ;;
   esac
@@ -69,15 +105,21 @@ done
 PROD_HOST="${PROD_DEST%%:*}"
 PROD_ROOT="${PROD_DEST#*:}"
 PREVIEW_HOST="${PREVIEW_DEST%%:*}"
+PREVIEW_WEB_HOST="$(printf '%s' "$PREVIEW_DEST" | sed -n 's#.*/var/www/\([^/]*\)/_site/.*#\1#p')"
 SITE_CHECK="${SITE_CHECK:-$HOME/.claude/skills/site-check/check.js}"
 
 # --- Deploy ledger ----------------------------------------------------------
 LEDGER="${DEPLOY_LEDGER:-$HOME/.claude/plans/deploy-ledger.tsv}"
 COMMIT="$(git rev-parse --short=12 HEAD 2>/dev/null || echo nogit)"
-[[ -z "$(git status --porcelain 2>/dev/null)" ]] || COMMIT="${COMMIT}-dirty"
+# Every status below: a core.fsmonitor hook can answer "nothing changed" for an edited file,
+# and -c beats every other place that setting can come from.
+[[ -z "$(git -c core.fsmonitor=false status --porcelain 2>/dev/null)" ]] || COMMIT="${COMMIT}-dirty"
 LEDGER_TARGET="-"
 LEDGER_MODE="${MODE:-prompt}"
+# Set where a run really finishes. Empty at exit means it was cut short: a killed bash 3.2
+# can report exit 0 here, and board and digest tools read "ok" as deployed.
 RESULT=""
+LEDGER_ROW=""
 refuse() {
   echo "❌ $1"
   RESULT="refused: $1"
@@ -91,13 +133,75 @@ write_ledger() {
     return 0
   fi
   if [[ -z "$RESULT" ]]; then
-    if [[ $rc -eq 0 ]]; then RESULT="ok"; else RESULT="failed (exit $rc)"; fi
+    if [[ $rc -eq 0 ]]; then RESULT="ended early: did not finish"; else RESULT="failed (exit $rc)"; fi
   fi
+  LEDGER_ROW="$(printf '%s\t%s\t%s\t%s\t%s\t%s\t%s' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "${SITE_NAME//[$'\t\n']/ }" \
+    "${LEDGER_TARGET//[$'\t\n']/ }" "$COMMIT" "$LEDGER_MODE" "$RESULT" "$(printf '%s' "$NOTE" | tr '\t\n' '  ')")"
   [[ -f "$LEDGER" ]] || printf 'date\tsite\ttarget\tcommit\tmode\tresult\tnote\n' > "$LEDGER"
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$SITE_NAME" \
-    "$LEDGER_TARGET" "$COMMIT" "$LEDGER_MODE" "$RESULT" "$(printf '%s' "$NOTE" | tr '\t\n' '  ')" >> "$LEDGER"
+  printf '%s\n' "$LEDGER_ROW" >> "$LEDGER"
 }
-trap 'write_ledger $?' EXIT
+# A run that stopped after the files went live: the last lines on screen are otherwise an ssh or
+# scp error, which reads as "not deployed". Says what is live, and the next step that is safe.
+say_live() {
+  local back="./deploy.sh rollback --confirm ${PROD_DOMAIN} --note \"<reason>\""
+  local config="ssh ${PROD_HOST} \"sudo ~/bin/site-nginx ${PROD_DOMAIN} --redirects ~/nginx/${PROD_DOMAIN}.redirects.conf\""
+  case "$1" in
+    "deployed; WARNING: the server config"*)
+      echo "❌ Stopped after the upload: ${PROD_DOMAIN} IS LIVE with the new files, but the server config did not finish."
+      echo "   To finish it, run the same deploy again: the backup of the previous version is kept."
+      echo "   To go back to the previous version instead, do that before any new deploy: ${back}" ;;
+    "deployed; WARNING: the deploy record"*)
+      echo "❌ Stopped at the last step: ${PROD_DOMAIN} IS LIVE with the new files and server config, but the server may not have recorded the deploy."
+      echo "   Do not deploy it again: that can back this new version up over the previous one. Finish the record, before any new deploy, with:"
+      echo "   ssh ${PROD_HOST} \"mkdir -p ~/deploy-state/prod && echo '${SHIP}' > ~/deploy-state/prod/${PROD_DOMAIN} && rm -f ~/deploy-state/prod/${PROD_DOMAIN}.inflight\""
+      echo "   Then look at the site: nobody has checked its home page."
+      echo "   To go back to the previous version instead, do that before any new deploy: ${back}" ;;
+    "deployed; WARNING: the check"*)
+      echo "❌ Stopped during the last check: ${PROD_DOMAIN} IS LIVE with this deploy, and nobody has checked its home page."
+      echo "   Do not deploy it again: these files are already live."
+      echo "   Look at the site now. To swap the previous version back: ${back}" ;;
+    "rolled back; WARNING"*)
+      echo "❌ The previous version of ${PROD_DOMAIN} IS LIVE again, but the server config step did not finish."
+      echo "   Do not run rollback again: it would swap the files back. Finish it with:"
+      echo "   ${config}" ;;
+    "unknown; WARNING"*)
+      echo "❌ The rollback did not report back: it is UNKNOWN which version of ${PROD_DOMAIN} is live."
+      echo "   Do not run it again yet: if it did finish, a second run swaps the files back. Check first:"
+      echo "   ssh ${PROD_HOST} \"cat ~/site-backups/${PROD_DOMAIN}/rollback.state\""
+      echo "   - \"restored ${ROLLBACK_ID}\": the previous version is live. Do not run rollback again. Finish it with:"
+      echo "     ${config}"
+      echo "   - \"started ${ROLLBACK_ID}\": still running, or stopped partway. Check again in a few minutes; if it still says started, run the rollback again."
+      echo "   - no such file: this rollback never started. Run it again."
+      echo "   - another number (its date and time): that rollback was the last one to run, not this one. If it says started, that one is still running or stopped partway, and this one never started: check again in a few minutes, and run this one again only if it still says started. If it says restored and was meant to undo the same deploy, the previous version is live: do not run it again. If it is older than that deploy, run this one again." ;;
+    *) return 1 ;;
+  esac
+}
+# Only the ledger line is missing, but the exit code says "failed": nobody should run a
+# finished production deploy again, and a second rollback would undo the first.
+say_finished() {
+  case "${choice:-}/$1" in
+    1/ok|1/deployed*)
+      echo "   ${PROD_DOMAIN} IS LIVE and this deploy is finished. Do not run it again: these files are already live." ;;
+    3/ok)
+      echo "   This rollback is finished: the previous version of ${PROD_DOMAIN} IS LIVE again. Do not run it again: that would swap the files back." ;;
+  esac
+}
+on_exit() {
+  local rc=$1 done_state="$RESULT" lost=""
+  # A ledger that cannot be written must not hide the message below.
+  write_ledger "$rc" || {
+    lost=1
+    echo "❌ This run could not be written to the deploy ledger (${LEDGER}). Add this line to it by hand, with a tab between the columns:"
+    printf '%s\n' "$LEDGER_ROW"
+  }
+  case "$done_state" in
+    *"did not finish"|"unknown;"*) say_live "$done_state" || true ;;
+    "") [[ $rc -ne 0 ]] || echo "❌ The deploy ended before it was finished." ;;
+    *) [[ -n "$lost" ]] || return 0; say_finished "$done_state" ;;
+  esac
+  [[ $rc -ne 0 ]] || exit 1
+}
+trap 'on_exit $?' EXIT
 
 # --- Server-side records ----------------------------------------------------
 # What a build ships, as "<sha> <tree>". A dirty working tree adds "-dirty" to
@@ -106,7 +210,7 @@ tree_state() {
   local sha tree
   sha="$(git rev-parse HEAD 2>/dev/null || echo nogit)"
   tree="$(git rev-parse 'HEAD^{tree}' 2>/dev/null || echo nogit)"
-  [[ -z "$(git status --porcelain 2>/dev/null)" ]] || sha="${sha}-dirty"
+  [[ -z "$(git -c core.fsmonitor=false status --porcelain 2>/dev/null)" ]] || sha="${sha}-dirty"
   echo "$sha $tree"
 }
 # Prints the record (empty when there is none); fails only when ssh does.
@@ -115,16 +219,24 @@ read_preview_mark() {
     "cat ~/deploy-state/preview/${SITE_NAME} 2>/dev/null || true"
 }
 # Copy the live webroot (and its redirects conf and recorded commit) to
-# ~/site-backups/<domain>/prev. An .inflight flag marks a production deploy
-# that has not finished: while it is there, a retry keeps the existing backup
-# instead of overwriting it with a half-deployed site.
+# ~/site-backups/<domain>/prev. An .inflight flag marks a production deploy or
+# rollback that has not finished: while it is there, a retry keeps the existing
+# backup instead of overwriting it with a half-deployed site. So does the same commit
+# again within the hour (the first run's last answer can get lost on the way here): the
+# backup would become a copy of that same version. Later it is a new release, backed up as usual.
 backup_live() {
-  ssh "$PROD_HOST" bash -s -- "$PROD_DOMAIN" "$PROD_ROOT" <<'REMOTE'
+  ssh "$PROD_HOST" bash -s -- "$PROD_DOMAIN" "$PROD_ROOT" $SHIP <<'REMOTE'
     set -e
     D="$1"; W="${2%/}"; B="$HOME/site-backups/$D"; ST="$HOME/deploy-state/prod"
+    SHIP="$3 $4"
+    case "$SHIP" in *-dirty*|*nogit*) SHIP="none" ;; esac
     mkdir -p "$B" "$ST"
+    P="$(cat "$B/rollback.pid" 2>/dev/null || true)"
+    if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then echo "A rollback of $D is still running on the server (process $P in $B/rollback.pid). Wait until it is done."; echo "If it never ends, run this on the server:"; echo "   ps -o args= -p $P"; echo "If that shows bash -s -- $D, a rollback really is running: leave the file. Anything else, or nothing, means the file is left over: delete $B/rollback.pid and run this again."; exit 90; fi
     if [ -f "$ST/$D.inflight" ]; then
-      echo "The last production deploy of $D did not finish: keeping the existing backup."
+      echo "The last production deploy or rollback of $D did not finish: keeping the existing backup."
+    elif [ -d "$B/prev" ] && [ "$(cat "$ST/$D" 2>/dev/null)" = "$SHIP" ] && [ -n "$(find "$ST/$D" -mmin -60)" ]; then
+      echo "This commit went live on $D less than an hour ago: keeping the existing backup of the version before it."
     elif [ -d "$W" ]; then
       rsync -a --delete --exclude=/_versions/ "$W/" "$B/prev/"
       if [ -f "$HOME/nginx/$D.redirects.conf" ]; then
@@ -142,14 +254,26 @@ REMOTE
 }
 # Swap ~/site-backups/<domain>/prev and the live webroot (files, redirects
 # conf, recorded commit), with the same rsync flags and _versions protection
-# as the deploy. Prints "Restored: <sha> <tree>" last.
+# as the deploy. Prints "Restored: <sha> <tree>" last. Exit 90 = refused, nothing
+# changed. The server goes on when the connection drops, so it keeps its own record,
+# rollback.state: "started <id>", then "restored <id>" once the previous version is
+# live and before its backup is touched. Until that point a second run is safe, and
+# .inflight keeps a deploy from replacing the backup. rollback.pid keeps two from overlapping.
 rollback_live() {
-  ssh "$PROD_HOST" bash -s -- "$PROD_DOMAIN" "$PROD_ROOT" <<'REMOTE'
+  ssh "$PROD_HOST" bash -s -- "$PROD_DOMAIN" "$PROD_ROOT" "$ROLLBACK_ID" <<'REMOTE'
     set -e
     D="$1"; W="${2%/}"; B="$HOME/site-backups/$D"; ST="$HOME/deploy-state/prod"
     R="$HOME/nginx/$D.redirects.conf"
-    if [ ! -d "$B/prev" ]; then echo "No backup at $B/prev: nothing to roll back to."; exit 3; fi
-    if [ ! -d "$W" ]; then echo "No live webroot at $W."; exit 3; fi
+    if [ ! -d "$B/prev" ]; then echo "No backup at $B/prev: nothing to roll back to."; exit 90; fi
+    # A first deploy backs up the empty folder the server was set up with.
+    if [ -z "$(ls -A "$B/prev")" ]; then echo "The backup at $B/prev is empty: nothing to roll back to."; exit 90; fi
+    if [ ! -d "$W" ]; then echo "No live webroot at $W."; exit 90; fi
+    P="$(cat "$B/rollback.pid" 2>/dev/null || true)"
+    if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then echo "Another rollback of $D is still running on the server (process $P in $B/rollback.pid). Wait until it is done, then look at the site."; echo "If it never ends, run this on the server:"; echo "   ps -o args= -p $P"; echo "If that shows bash -s -- $D, a rollback really is running: leave the file. Anything else, or nothing, means the file is left over: delete $B/rollback.pid, then read $B/rollback.state. If it says restored, with a time after your last deploy, the previous version is already live: do not run rollback again. Otherwise run this rollback again."; exit 90; fi
+    echo $$ > "$B/rollback.pid"
+    mkdir -p "$ST"
+    touch "$ST/$D.inflight"
+    echo "started $3" > "$B/rollback.state"
     rm -rf "$B/swap"
     rsync -a --delete --exclude=/_versions/ "$W/" "$B/swap/"
     # P /_versions/*** protects the directory itself, not only its contents: the
@@ -159,16 +283,61 @@ rollback_live() {
     if [ -f "$R" ]; then cp "$R" "$B/swap.redirects.conf"; else rm -f "$B/swap.redirects.conf"; fi
     if [ -f "$B/prev.redirects.conf" ]; then cp "$B/prev.redirects.conf" "$R"; fi
     cat "$ST/$D" > "$B/swap.commit" 2>/dev/null || echo "unknown" > "$B/swap.commit"
-    mkdir -p "$ST"
     cp "$B/prev.commit" "$ST/$D" 2>/dev/null || echo "unknown" > "$ST/$D"
+    # The hour in backup_live counts from a deploy, never from a rollback.
+    touch -t 200001010000 "$ST/$D"
+    echo "restored $3" > "$B/rollback.state"
+    # From here a deploy must take a new backup: this one is being replaced.
+    rm -f "$ST/$D.inflight"
     rm -rf "$B/prev"
     mv "$B/swap" "$B/prev"
     rm -f "$B/prev.redirects.conf"
     if [ -f "$B/swap.redirects.conf" ]; then mv "$B/swap.redirects.conf" "$B/prev.redirects.conf"; fi
     mv "$B/swap.commit" "$B/prev.commit"
-    rm -f "$ST/$D.inflight"
+    rm -f "$B/rollback.pid"
     echo "Restored: $(cat "$ST/$D")"
 REMOTE
+}
+
+# After the rsync: every local asset the live home page references must answer
+# 200 (a --delete deploy that drops a file the page still links is the failure
+# this catches). Production is requested at the server's own IP with the site's
+# name (apex and www, since a site may redirect one to the other), so it works
+# before DNS points here; -k because a new domain may have no certificate yet.
+# $2 is "<ip> <domain>" for that, empty for a normal request. Prints the
+# failures and returns 1; returns 2 when the home page itself cannot be read.
+check_live_assets() {
+  local base="$1" via="${2:-}" html list bad=0 line n=0 curl_opts=(-s -m 20) final code rc
+  if [[ -n "$via" ]]; then
+    curl_opts+=(-k --resolve "${via#* }:443:${via% *}" --resolve "www.${via#* }:443:${via% *}")
+  fi
+  html="$(curl "${curl_opts[@]}" -L -w '\n%{http_code} %{url_effective}' "$base")" || return 2
+  final="${html##*$'\n'}"
+  [[ "${final%% *}" == "200" ]] || { echo "❌ ${base} answered ${final}"; return 2; }
+  base="${final#* }"
+  list="$(printf '%s' "${html%$'\n'*}" | node -e '
+    const html = require("fs").readFileSync(0, "utf8"), base = new URL(process.argv[1]), out = new Set();
+    const add = v => { v = (v || "").trim(); if (!v || /^(data|mailto|tel|javascript|blob):|^#/.test(v)) return;
+      try { const u = new URL(v, base); if (u.host === base.host) { u.hash = ""; out.add(u.href); } } catch (e) {} };
+    for (const m of html.matchAll(/<(img|script|source|video|audio|track|link|input)\b[^>]*>/gi)) {
+      const tag = m[0];
+      if (/^<link\b/i.test(tag) && /rel=["\x27]?(canonical|alternate|preconnect|dns-prefetch|prev|next|author)/i.test(tag)) continue;
+      for (const a of tag.matchAll(/\s(?:src|href|poster|data-src|data-poster)=["\x27]?([^"\x27\s>]+)/gi)) add(a[1]);
+      for (const a of tag.matchAll(/\s(?:srcset|data-srcset)=["\x27]([^"\x27]+)/gi)) a[1].split(",").forEach(c => add(c.trim().split(/\s+/)[0]));
+    }
+    console.log([...out].join("\n"));' "$base")" || return 2
+  [[ -n "$list" ]] || { echo "❌ no assets found on ${base}: the page looks empty"; return 2; }
+  while IFS= read -r line; do
+    n=$((n + 1))
+    # curl prints the code even when it then fails. 28 is our own time limit: a large video that
+    # answered 200 and is still downloading is there. Any other failure is not a pass.
+    rc=0
+    code="$(curl "${curl_opts[@]}" -o /dev/null -w '%{http_code}' "$line")" || rc=$?
+    [[ $rc -eq 0 || $rc -eq 28 ]] || code="${code:-000} (curl error ${rc})"
+    [[ "$code" == "200" ]] || { echo "❌ ${code} ${line}"; bad=$((bad + 1)); }
+  done <<< "$list"
+  echo "Live asset check: ${n} requested, ${bad} not 200."
+  [[ $bad -eq 0 ]]
 }
 
 if [[ "$MODE" == "preview" ]]; then
@@ -178,7 +347,7 @@ elif [[ "$MODE" == "production" ]]; then
 elif [[ "$MODE" == "rollback" ]]; then
   choice=3
 elif [[ -n "$MODE" ]]; then
-  echo "Usage: ./deploy.sh [preview|production|rollback] [--confirm <domain> --note \"<request>\"] [--dry-run]"
+  echo "Usage: ./deploy.sh [preview|production|rollback] [--confirm <domain> --note \"<request>\"] [--dry-run] [--skip-visual-check] [--skip-scan] [--skip-parity]"
   RESULT="refused: usage"
   exit 1
 else
@@ -186,6 +355,13 @@ else
   echo "  1) Production"
   echo "  2) Preview"
   read -rp "Enter choice [1-2]: " choice
+fi
+
+# A build pointed at another 88 (staging demo accounts, site-menu.md) is a
+# prospect preview and nothing else: its order links and menu feed would reach
+# production visitors. Every mode but preview refuses, --dry-run included.
+if [[ -n "${EIGHTY_EIGHT_ORIGIN:-}${EIGHTY_EIGHT_ID:-}" && "$choice" != "2" ]]; then
+  refuse "EIGHTY_EIGHT_ORIGIN / EIGHTY_EIGHT_ID are set: that build points at another 88 and may only go to preview"
 fi
 
 if [[ "$choice" != "1" ]]; then
@@ -211,7 +387,10 @@ case "$choice" in
       [[ "$CONFIRM" == "$PROD_DOMAIN" ]] || refuse "--confirm '${CONFIRM}' does not match PROD_DOMAIN (${PROD_DOMAIN})"
       [[ -n "$NOTE" ]] || refuse "--confirm needs --note \"<the owner's chat request>\" for the ledger"
       git rev-parse --is-inside-work-tree >/dev/null 2>&1 || refuse "not a git repository"
-      [[ -z "$(git status --porcelain)" ]] || refuse "the git tree is not clean (see git status)"
+      [[ -z "$(git -c core.fsmonitor=false status --porcelain)" ]] || refuse "the git tree is not clean (see git status)"
+      # Files git was told not to look at (--assume-unchanged, --skip-worktree) can differ with a clean status.
+      ! git --no-literal-pathspecs ls-files -v -- ":/" | grep -q '^[[:lower:]S]' \
+        || refuse "git is told to ignore changes in some files (git ls-files -v -- :/, a small letter or S): undo it with git update-index --no-assume-unchanged or --no-skip-worktree"
       BRANCH="$(git symbolic-ref --short -q HEAD || true)"
       [[ "$BRANCH" == "main" ]] || refuse "not on main (on '${BRANCH:-a detached HEAD}')"
       git fetch -q origin main || refuse "could not fetch origin main to compare"
@@ -252,18 +431,27 @@ case "$choice" in
     fi
     echo "Rolling back ${PROD_DOMAIN}..."
     OUT="$(mktemp)"
+    ROLLBACK_ID="$(date '+%Y%m%d-%H%M%S')-$$"
+    # Until the server answers, nobody here knows which version is live.
+    RESULT="unknown; WARNING: the rollback did not report back, either version may be live"
     set +e
-    rollback_live > "$OUT" 2>&1
+    # In a subshell: a run killed here must print its last lines on the screen, not into $OUT.
+    ( rollback_live ) > "$OUT" 2>&1
     rc=$?
     set -e
     cat "$OUT"
     RESTORED="$(sed -n 's/^Restored: //p' "$OUT")"
+    # Its last line arrived: the swap is done, even if the connection then dropped.
+    ! grep -q '^Restored: ' "$OUT" || rc=0
     rm -f "$OUT"
-    [[ $rc -eq 0 ]] || refuse "rollback failed on the server (exit $rc; output above)"
+    [[ $rc -ne 90 ]] || refuse "the server refused the rollback and changed nothing (output above)"
+    [[ $rc -eq 0 ]] || exit 1
     COMMIT="${RESTORED:0:12}"
+    RESULT="rolled back; WARNING: the server config step did not finish"
     echo "Updating the server config..."
     ssh "$PROD_HOST" "sudo ~/bin/site-nginx ${PROD_DOMAIN} --redirects ~/nginx/${PROD_DOMAIN}.redirects.conf"
     echo "Rollback of ${PROD_DOMAIN} complete (now live: ${RESTORED:-unknown})."
+    RESULT="ok"
     exit 0
     ;;
   *)
@@ -271,6 +459,17 @@ case "$choice" in
     exit 1
     ;;
 esac
+
+# The gate is one file, the same in every site. Without it nothing is uploaded.
+# (A rollback has already exited above: it must work whatever state the repo is in.)
+[[ -s scripts/predeploy.sh ]] || refuse "scripts/predeploy.sh is missing: restore it (git checkout -- scripts/predeploy.sh), or copy it from restaurant-template"
+# Parsed first: bash 3.2 ends the script with exit 0 on a syntax error in a sourced file,
+# and the ledger would record a deploy that never happened. By this same bash: another
+# version on PATH may accept what this one cannot read.
+"$BASH" -n scripts/predeploy.sh || refuse "scripts/predeploy.sh is damaged (error above): restore it, or copy it from restaurant-template"
+. scripts/predeploy.sh
+declare -F predeploy_gate >/dev/null && declare -F preview_parity >/dev/null \
+  || refuse "scripts/predeploy.sh is cut short: restore it, or copy it from restaurant-template"
 
 echo "Building site for ${ENV}..."
 if [[ "$ENV" == "preview" ]]; then
@@ -293,31 +492,15 @@ fi
 # behaviour.
 LEGACY=$(node -p "require('./src/_data/legacyRedirects.js').map(function(r){var f=r.from.replace(/^\//,'');return f===''||/\/$/.test(f)?f+'index.html':f}).join(' ')" 2>/dev/null || echo "")
 for f in $REQUIRED_PAGES $LEGACY; do
-  [[ -f "dist/$f" ]] || {
-    echo "❌ dist/$f missing — aborting deploy."
+  [[ -f "$BUILD_DIR/$f" ]] || {
+    echo "❌ $BUILD_DIR/$f missing — aborting deploy."
     exit 1
   }
 done
 
-# The --confirm door, guards 3 and 4, on the build that is about to ship.
-if [[ "$ENV" == "production" && -n "$CONFIRM_SET" ]]; then
-  [[ -z "$(git status --porcelain)" ]] \
-    || refuse "the build changed tracked files (see git status): commit them, deploy preview, then retry"
-  echo "Running site-check on this build..."
-  node "$SITE_CHECK" dist || refuse "site-check failed on this build (ERRORs above)"
-  SHIP="$(tree_state)"
-  ON_PREVIEW="$(read_preview_mark)" || refuse "could not read the preview record from ${PREVIEW_HOST}"
-  if [[ "${ON_PREVIEW%% *}" != "${SHIP%% *}" ]]; then
-    HINT=""
-    case "${ON_PREVIEW%% *}" in
-      *-dirty) HINT="; preview was deployed from uncommitted work: run ./deploy.sh preview on main, then retry" ;;
-      *) [[ -n "$ON_PREVIEW" && "${ON_PREVIEW#* }" == "${SHIP#* }" ]] \
-           && HINT="; same files, different commit: run ./deploy.sh preview on main, then retry" ;;
-    esac
-    refuse "commit ${SHIP:0:12} is not on preview (preview has: ${ON_PREVIEW:-no record})${HINT}"
-  fi
-  echo "✅ All four --confirm guards passed (preview has ${ON_PREVIEW:0:12})."
-fi
+# Every gate on the build about to ship (site-check, commit on preview, layout, scanner).
+# Refuses through refuse(), adds its notes to NOTE, and may set SHIP.
+predeploy_gate
 
 SHIP="${SHIP:-$(tree_state)}"
 RSYNC_DRY=""
@@ -348,7 +531,7 @@ echo "Deploying to ${ENV}..."
 # deploy user owns. macOS's stock openrsync takes both flags.
 # restaurant-template's scripts/test/deploy-rsync.sh reads this line's flags.
 # $RSYNC_DRY is -ni (no writes, itemized) for --dry-run, otherwise empty.
-rsync $RSYNC_DRY -rltzvO --delete --filter='P /_versions/**' dist/ "$TARGET"
+rsync $RSYNC_DRY -rltzvO --delete --filter='P /_versions/**' "$BUILD_DIR/" "$TARGET"
 
 if [[ -n "$DRY_RUN" ]]; then
   echo "Dry run: every guard passed and the list above is what would change. Nothing was written."
@@ -357,7 +540,17 @@ if [[ -n "$DRY_RUN" ]]; then
 fi
 
 if [[ "$ENV" == "preview" ]]; then
+  # Before the record is written: a preview with a missing asset must not count
+  # as "on preview" for production guard 4.
+  if ! check_live_assets "https://${PREVIEW_WEB_HOST}/${SITE_NAME}/" ""; then
+    echo "❌ The files are on preview, but the home page is broken (list above): the preview record was NOT written."
+    RESULT="uploaded; preview record NOT written: live home page assets not 200 or unreadable"
+    exit 1
+  fi
   ssh "$PREVIEW_HOST" "mkdir -p ~/deploy-state/preview && echo '${SHIP}' > ~/deploy-state/preview/${SITE_NAME}"
+  # Uploaded and recorded: stopping the comparison below does not undo that.
+  RESULT="ok"
+  preview_parity
 fi
 
 # Production only (preview shares one vhost): gzip, caching (?v= asset URLs a
@@ -365,10 +558,22 @@ fi
 # the site's 404 page, and a real 301 for each legacy redirect. site-nginx is in
 # the template's server/client/ folder; it reports "no change" when nothing differs.
 if [[ "$ENV" == "production" ]]; then
+  # The files are live from here on: a step that fails below must not read as "not deployed".
+  RESULT="deployed; WARNING: the server config or the deploy record did not finish"
   echo "Updating the server config..."
   PROD_HOST="${PROD_DEST%%:*}"
   REDIRECTS="$(mktemp)"
-  if [[ -f src/_data/legacyRedirects.js ]]; then
+  # The site's own exact-path stubs (legacyRedirects.js), then 88's old on-domain booking and
+  # ordering paths (lib/legacy-defaults.js). A failure here stops the deploy (set -e): an empty file
+  # would swap every redirect on the live site for none.
+  if [[ -f lib/legacy-defaults.js ]]; then
+    node -e '
+      const d = require("./lib/legacy-defaults.js");
+      const legacy = require("fs").existsSync("./src/_data/legacyRedirects.js") ? require("./src/_data/legacyRedirects.js") : [];
+      process.stdout.write(d.redirectsConf({ legacy, client: require("./src/_data/client.js"), pages: d.pagesOf(process.argv[1]) }));
+    ' "$BUILD_DIR" > "$REDIRECTS"
+  elif [[ -f src/_data/legacyRedirects.js ]]; then
+    # this deploy.sh copied alone, without lib/legacy-defaults.js: the site's own stubs only, as before
     node -e '
       for (const r of require("./src/_data/legacyRedirects.js")) {
         const from = r.from.replace(/\/$/, "");
@@ -381,8 +586,19 @@ if [[ "$ENV" == "production" ]]; then
   rm -f "$REDIRECTS"
   ssh "$PROD_HOST" "sudo ~/bin/site-nginx ${PROD_DOMAIN} --redirects ~/nginx/${PROD_DOMAIN}.redirects.conf"
   # Recorded last: the commit now live, and the deploy no longer in flight.
+  RESULT="deployed; WARNING: the deploy record did not finish"
   ssh "$PROD_HOST" "mkdir -p ~/deploy-state/prod && echo '${SHIP}' > ~/deploy-state/prod/${PROD_DOMAIN} && rm -f ~/deploy-state/prod/${PROD_DOMAIN}.inflight"
-  echo "Rollback: ./deploy.sh rollback swaps the previous live site back in."
+  echo "Rollback: ./deploy.sh rollback swaps the backed-up version back in."
+  # The deploy is live by now: say so in the ledger, never "refused".
+  RESULT="deployed; WARNING: the check of the live home page did not finish"
+  if ! check_live_assets "https://${PROD_DOMAIN}/" "${PROD_HOST#*@} ${PROD_DOMAIN}"; then
+    echo "❌ WARNING: ${PROD_DOMAIN} IS LIVE with this deploy, and its home page has assets that do not answer 200 (or could not be checked): list above."
+    echo "   Do not deploy it again: these files are already live."
+    echo "   Look at the site now. ./deploy.sh rollback --confirm ${PROD_DOMAIN} --note \"<reason>\" swaps the previous version back."
+    RESULT="deployed; WARNING: live home page assets not 200 or could not be checked"
+    exit 1
+  fi
+  RESULT="ok"
 fi
 
 echo "Deployment to ${ENV} complete!"
