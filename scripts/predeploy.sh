@@ -7,6 +7,8 @@
 # What refuses, and what only reports:
 #                     preview                 production --confirm   production, typed domain
 #   site name         refuses                 refuses                refuses
+#   another site's    refuses, unless         -                      -
+#   name              PREVIEW_AS names it
 #   site-check        reports                 refuses                reports
 #   same commit on    -                       refuses                -
 #   preview
@@ -14,6 +16,9 @@
 #                                             it could not run       it could not run
 #   scanner gate      refuses only with       not run (scanned on    not run
 #                     .scan-enforce           its preview)
+#   Ctrl-C, or the    refuses                 refuses                refuses
+#   build or commit
+#   changed meanwhile
 #   preview parity    reports, after upload   -                      -
 # Whatever only reports leaves a [tag] in the ledger note, so a deploy that
 # went out without a check, or with failures, can be found afterwards.
@@ -29,6 +34,8 @@
 #   ENV                   preview | production
 #   SITE_NAME, PREVIEW_HOST
 #   PREVIEW_WEB_HOST      the preview's web host (preview_parity only)
+#   PREVIEW_AS            from the shell, for one run: the SITE_NAME of a deliberate second
+#                         preview (<slug>-v2), which is not this site's slug
 #   CONFIRM_SET, SKIP_VISUAL, SKIP_SCAN, SKIP_PARITY   the flags, empty when not given
 #   NOTE                  the ledger note; the gate appends tags to it
 #   BUILD_DIR             the build folder, the one deploy.sh uploads
@@ -38,7 +45,7 @@
 #                         the list cannot change without one. A site opts in from
 #                         its own deploy.sh.
 # deploy.sh assigns the last two itself, so neither can come from the shell.
-# It sets SHIP on the --confirm door. bash 3.2 only.
+# It sets SHIP, the commit the server records. bash 3.2 only.
 
 SITE_CHECK="${SITE_CHECK:-$HOME/.claude/skills/site-check/check.js}"
 VISUAL_CHECK="${VISUAL_CHECK:-$HOME/.claude/skills/site-check/visual-check.mjs}"
@@ -54,8 +61,30 @@ check_site_name() {
     ''|[!A-Za-z0-9_]*|*[!A-Za-z0-9._-]*)
       refuse "SITE_NAME '${SITE_NAME//[$'\t\n']/ }' in deploy.sh is not a plain folder name (letters, digits, _ - and dots, not starting with a dot or a dash): this deploy could delete every other site's preview" ;;
   esac
+  # A plain name can still be another site's (a deploy.sh copied from it), and then a preview
+  # replaces that site's. new-site.sh also writes the slug into package.json's build:preview, so
+  # the two must agree. A package.json with no slug there, or still with the template's own
+  # placeholder (sites made before new-site.sh stamped it), has nothing to compare with.
+  # A second preview beside the first (<slug>-v2) has another name on purpose: PREVIEW_AS says so
+  # for that run, and must be the same name. No suffix is let through by itself: a longer name
+  # can be a different site. A PREVIEW_AS that is not SITE_NAME stops any preview, since the one
+  # that would be replaced is not the one that was meant.
+  # Production goes by domain, so it does not depend on this.
+  [[ "$ENV" == "preview" ]] || return 0
+  local expected as="${PREVIEW_AS:-}"
+  if [[ -n "$as" ]]; then
+    [[ "$as" == "$SITE_NAME" ]] \
+      || refuse "PREVIEW_AS '${as//[$'\t\n']/ }' is not the SITE_NAME '${SITE_NAME}' in deploy.sh, and the preview goes to SITE_NAME: make the two the same, or drop PREVIEW_AS"
+    return 0
+  fi
+  expected="$(sed -n 's#.*"build:preview"[^"]*"[^"]*PATH_PREFIX=${PATH_PREFIX:-/\([^/}]*\)/*}.*#\1#p' package.json 2>/dev/null || true)"
+  [[ -z "$expected" || "$expected" == "custom_template" || "$SITE_NAME" == "$expected" ]] \
+    || refuse "SITE_NAME '${SITE_NAME}' in deploy.sh is not this site's slug: package.json builds the preview for '${expected}'. Either one of the two is wrong (a deploy.sh copied from another site would replace that site's preview): correct it. Or this is a deliberate second preview: leave SITE_NAME as it is and run PREVIEW_AS=${SITE_NAME} bash $(printf %q "$0") preview${SKIP_VISUAL:+ --skip-visual-check}${SKIP_SCAN:+ --skip-scan}${SKIP_PARITY:+ --skip-parity}${NOTE:+ --note $(printf %q "$NOTE")}"
 }
 check_site_name
+
+# This file is read right before the build, so this is what the build is made from.
+BUILT_FROM="$(tree_state)"
 
 gate_tag() { NOTE="${NOTE:+$NOTE }[$1]"; }
 
@@ -98,15 +127,34 @@ site_check_build() {
   return 1
 }
 
+# The whole build folder, one line for each path: what a file holds, where a link points. It
+# changes when a file does, or is added, removed or renamed. (CDPATH could send cd elsewhere.)
+build_print() {
+  ( set -o pipefail; CDPATH="" cd "$BUILD_DIR" \
+    && { find . ! -type f -print && find . -type l -exec ls -ld {} + && find . -type f -exec cksum {} +; } | LC_ALL=C sort )
+}
+
 predeploy_gate() {
+  local built now
+  # The checks take minutes. Ctrl-C reaches the running check, which may answer it with a plain
+  # "could not run": without this the deploy would go on.
+  trap 'refuse "interrupted"' INT
   [[ -n "$BUILD_DIR" && -d "$BUILD_DIR" ]] || refuse "no build folder to check (BUILD_DIR='${BUILD_DIR}' in deploy.sh)"
+  # What is about to be checked. The end of this function compares: what ships, and the commit
+  # recorded for it, must still be that.
+  SHIP="$(tree_state)"
+  built="$(build_print)" || refuse "could not read every file in ${BUILD_DIR}"
+  # A build may change a tracked file itself (a clean tree turns -dirty). Refused: another commit, or
+  # uncommitted work put away, which would be recorded as committed. A build that puts a generated
+  # file back looks the same, and passes on the next run.
+  [[ "$SHIP" == "$BUILT_FROM" || "$SHIP" == "${BUILT_FROM%% *}-dirty ${BUILT_FROM#* }" ]] \
+    || refuse "the commit or the working tree changed while the site was being built (or the build itself put a generated file back, such as styles.css): run the deploy again"
   # The --confirm door, guards 3 and 4, on the build that is about to ship.
   if [[ "$ENV" == "production" && -n "$CONFIRM_SET" ]]; then
     [[ -z "$(git -c core.fsmonitor=false status --porcelain)" ]] \
       || refuse "the build changed tracked files (see git status): commit them, deploy preview, then retry"
     echo "Running site-check on this build..."
     site_check_build || refuse "site-check failed on this build (ERRORs above)"
-    SHIP="$(tree_state)"
     ON_PREVIEW="$(read_preview_mark)" || refuse "could not read the preview record from ${PREVIEW_HOST}"
     if [[ "${ON_PREVIEW%% *}" != "${SHIP%% *}" ]]; then
       HINT=""
@@ -197,6 +245,16 @@ predeploy_gate() {
       esac
     fi
   fi
+
+  now="$(build_print)" || true
+  if [[ "$now" != "$built" ]]; then
+    echo "Different in ${BUILD_DIR} since the checks began (first 5 lines):"
+    printf '%s\n' "$built" "$now" | LC_ALL=C sort | uniq -u | sed 's/^/  /' | head -5
+    refuse "${BUILD_DIR} changed while it was being checked (list above): run the deploy again"
+  fi
+  [[ "$(tree_state)" == "$SHIP" ]] \
+    || refuse "the commit or the working tree changed during the checks (see git status): run the deploy again"
+  trap - INT
 }
 
 # After a preview upload: the preview as served, against the live site or the last

@@ -359,8 +359,9 @@ fi
 
 # A build pointed at another 88 (staging demo accounts, site-menu.md) is a
 # prospect preview and nothing else: its order links and menu feed would reach
-# production visitors. Every mode but preview refuses, --dry-run included.
-if [[ -n "${EIGHTY_EIGHT_ORIGIN:-}${EIGHTY_EIGHT_ID:-}" && "$choice" != "2" ]]; then
+# production visitors. Production refuses, --dry-run included.
+# A rollback builds nothing, so it runs whatever is set.
+if [[ -n "${EIGHTY_EIGHT_ORIGIN:-}${EIGHTY_EIGHT_ID:-}" && "$choice" != "2" && "$choice" != "3" ]]; then
   refuse "EIGHTY_EIGHT_ORIGIN / EIGHTY_EIGHT_ID are set: that build points at another 88 and may only go to preview"
 fi
 
@@ -499,9 +500,10 @@ for f in $REQUIRED_PAGES $LEGACY; do
 done
 
 # Every gate on the build about to ship (site-check, commit on preview, layout, scanner).
-# Refuses through refuse(), adds its notes to NOTE, and may set SHIP.
+# Refuses through refuse(), adds its notes to NOTE, and sets SHIP to the commit it checked.
 predeploy_gate
 
+# A scripts/predeploy.sh older than this file sets it for --confirm only.
 SHIP="${SHIP:-$(tree_state)}"
 RSYNC_DRY=""
 if [[ -n "$DRY_RUN" ]]; then
